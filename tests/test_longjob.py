@@ -256,6 +256,104 @@ def test_a_new_person_is_kept_when_no_limit(lj):
     assert linker.person((0.0, 1.0)) == 1
 
 
+def test_a_named_voice_is_that_person_whatever_it_sounds_like(lj):
+    # People in one room sound alike, so by sound alone part two's voices link
+    # the wrong way round. The person said who is who, and that wins.
+    linker = lj.VoiceLinker(2)
+    first = linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana", 1: "Aroha"})
+    second = linker.assign({0: (0.9, 0.3), 1: (0.3, 0.9)}, {0: "Aroha", 1: "Moana"})
+    assert second[0] == first[1] and second[1] == first[0]
+    assert linker.names() == {first[0]: "Moana", first[1]: "Aroha"}
+
+
+def test_a_named_voice_frees_the_others_to_be_matched_by_sound(lj):
+    linker = lj.VoiceLinker(3)
+    first = linker.assign({0: (1.0, 0.0, 0.0), 1: (0.0, 1.0, 0.0), 2: (0.0, 0.0, 1.0)}, {0: "Moana"})
+    # Voice 5 sounds most like Moana, but Moana is pointed to elsewhere in this part.
+    second = linker.assign({5: (0.9, 0.4, 0.0), 6: (0.8, 0.0, 0.1), 7: (0.0, 0.1, 1.0)}, {6: "Moana"})
+    assert second[6] == first[0] and second[5] == first[1] and second[7] == first[2]
+
+
+def test_a_name_first_given_late_goes_to_a_person_without_one(lj):
+    linker = lj.VoiceLinker(2)
+    first = linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana"})
+    # Sounds a little more like Moana, but Moana already has a name.
+    second = linker.assign({0: (0.75, 0.66)}, {0: "Aroha"})
+    assert second[0] == first[1]
+    assert linker.names() == {first[0]: "Moana", first[1]: "Aroha"}
+
+
+def test_a_new_name_with_everyone_named_takes_the_free_place(lj):
+    linker = lj.VoiceLinker(2)
+    linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana", 1: "Aroha"})
+    out = linker.assign({0: (1.0, 0.0), 1: (0.9, 0.44)}, {0: "Moana", 1: "Kiri"})
+    assert out == {0: 0, 1: 1}
+    assert linker.names() == {0: "Moana", 1: "Aroha"}
+
+
+def test_a_voice_with_no_name_cannot_take_a_new_names_only_place(lj):
+    linker = lj.VoiceLinker(2)
+    linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana"})
+    out = linker.assign({0: (0.1, 1.0), 1: (0.6, 0.8)}, {1: "Aroha"})
+    assert out == {0: 0, 1: 1}
+    assert linker.names() == {0: "Moana", 1: "Aroha"}
+
+
+def test_more_names_than_people_names_each_person_by_their_own_voice(lj):
+    linker = lj.VoiceLinker(2)
+    out = linker.assign({0: (1.0, 0.1), 1: (1.0, 0.0), 2: (0.0, 1.0)}, {0: "A", 1: "B", 2: "C"})
+    names = linker.names()
+    assert len(names) == 2
+    for local, name in {0: "A", 1: "B", 2: "C"}.items():
+        if name in names.values():
+            assert names[out[local]] == name
+    sure = [local for local in out if list(out.values()).count(out[local]) == 1]
+    assert all(out[local] in names for local in sure)
+
+
+def test_a_pinned_voice_that_sounds_wrong_does_not_change_the_stored_voice(lj):
+    linker = lj.VoiceLinker(2)
+    linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana", 1: "Aroha"})
+    before = list(linker._people[0][0])
+    assert linker.assign({0: (0.0, 1.0)}, {0: "Moana"}) == {0: 0}
+    assert linker._people[0][0] == before
+
+
+def test_names_steer_linking_without_a_known_count(lj):
+    linker = lj.VoiceLinker(None)
+    first = linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana", 1: "Aroha"})
+    second = linker.assign({0: (0.9, 0.3), 1: (0.3, 0.9)}, {0: "Aroha", 1: "Moana"})
+    assert second[0] == first[1] and second[1] == first[0]
+
+
+def test_a_name_for_a_voice_too_short_to_compare_is_ignored(lj):
+    linker = lj.VoiceLinker(2)
+    assert linker.assign({0: (1.0, 0.0)}, {3: "Moana"}) == {0: 0}
+    assert linker.names() == {}
+
+
+def test_names_keep_people_the_same_across_parts_of_a_job(plugin, lj, tmp_path):
+    sp = plugin.speakers
+    calls = []
+
+    def diarize(path, count, samples, seconds, want_voices, times=None):
+        calls.append(path)
+        if len(calls) == 1:
+            return sp.Diarized((sp.Turn(0, 3, 0), sp.Turn(3, 6, 1)), {0: "Moana", 1: "Aroha"},
+                               voices={0: (1.0, 0.0), 1: (0.0, 1.0)})
+        # Same order of speaking, but each now sounds more like the other.
+        return sp.Diarized((sp.Turn(0, 3, 0), sp.Turn(3, 6, 1)), {0: "Moana", 1: "Aroha"},
+                           voices={0: (0.3, 0.9), 1: (0.9, 0.3)})
+
+    job, env, *_ = world(plugin, lj, tmp_path, diarize=diarize)
+    job.times = {"Moana": [[1.0, 2.0], [1801.0, 1802.0]], "Aroha": [[4.0, 5.0], [1804.0, 1805.0]]}
+    lj._separate(job, env)
+    assert len(calls) >= 2
+    moana = next(p for p, n in job.names.items() if n == "Moana")
+    assert [t[2] for t in job.turns[:4]] == [int(moana), 1 - int(moana)] * 2
+    assert sorted(job.names.values()) == ["Aroha", "Moana"]
+
+
 def test_one_file_with_steady_labels_and_real_times(plugin, lj, tmp_path, caplog):
     job, env, sent, said, _ = world(plugin, lj, tmp_path, diarize=two_voices(plugin))
     with caplog.at_level(logging.DEBUG):
