@@ -283,6 +283,42 @@ def test_a_name_first_given_late_goes_to_a_person_without_one(lj):
     assert linker.names() == {first[0]: "Moana", first[1]: "Aroha"}
 
 
+def test_a_new_name_with_everyone_named_takes_the_free_place(lj):
+    linker = lj.VoiceLinker(2)
+    linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana", 1: "Aroha"})
+    out = linker.assign({0: (1.0, 0.0), 1: (0.9, 0.44)}, {0: "Moana", 1: "Kiri"})
+    assert out == {0: 0, 1: 1}
+    assert linker.names() == {0: "Moana", 1: "Aroha"}
+
+
+def test_a_voice_with_no_name_cannot_take_a_new_names_only_place(lj):
+    linker = lj.VoiceLinker(2)
+    linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana"})
+    out = linker.assign({0: (0.1, 1.0), 1: (0.6, 0.8)}, {1: "Aroha"})
+    assert out == {0: 0, 1: 1}
+    assert linker.names() == {0: "Moana", 1: "Aroha"}
+
+
+def test_more_names_than_people_names_each_person_by_their_own_voice(lj):
+    linker = lj.VoiceLinker(2)
+    out = linker.assign({0: (1.0, 0.1), 1: (1.0, 0.0), 2: (0.0, 1.0)}, {0: "A", 1: "B", 2: "C"})
+    names = linker.names()
+    assert len(names) == 2
+    for local, name in {0: "A", 1: "B", 2: "C"}.items():
+        if name in names.values():
+            assert names[out[local]] == name
+    sure = [local for local in out if list(out.values()).count(out[local]) == 1]
+    assert all(out[local] in names for local in sure)
+
+
+def test_a_pinned_voice_that_sounds_wrong_does_not_change_the_stored_voice(lj):
+    linker = lj.VoiceLinker(2)
+    linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana", 1: "Aroha"})
+    before = list(linker._people[0][0])
+    assert linker.assign({0: (0.0, 1.0)}, {0: "Moana"}) == {0: 0}
+    assert linker._people[0][0] == before
+
+
 def test_names_steer_linking_without_a_known_count(lj):
     linker = lj.VoiceLinker(None)
     first = linker.assign({0: (1.0, 0.0), 1: (0.0, 1.0)}, {0: "Moana", 1: "Aroha"})

@@ -244,7 +244,9 @@ class VoiceLinker:
         if self._limit is None:
             for local, vector in voices.items():
                 if local in pinned:
-                    self._heard(out[local], vector)
+                    # Sounding unlike the person keeps the name, not the stored voice.
+                    if self._cosine(vector, self._people[out[local]][0]) >= LINK_THRESHOLD:
+                        self._heard(out[local], vector)
                 elif names.get(local) is not None and names[local] not in self._named:
                     out[local] = self.person(vector, [p for p in nameless() if p not in out.values()])
                     self._named[names[local]] = out[local]
@@ -252,62 +254,81 @@ class VoiceLinker:
                     out[local] = self.person(vector)
             return out
 
-        existing = len(self._people)
-        taken_names = set(self._named.values())
+        confident: set[int] = set()
+        for local in pinned:
+            # A pinned voice that doesn't sound like the person keeps their name
+            # here, but doesn't change their stored voice.
+            total, count = self._people[out[local]]
+            if not count or self._cosine(voices[local], total) >= LINK_THRESHOLD:
+                confident.add(local)
 
-        def may(local: int, person: int) -> bool:
-            # A voice with a new name can't be a person who goes by another name.
-            return local not in names or person not in taken_names
+        def place(locals_: list[int], nameless_only: bool) -> None:
+            """One-to-one, best match first, among the people nobody in this part has yet."""
+            existing = len(self._people)
+            used = set(out.values())
+            named = set(self._named.values())
+            free = [p for p in range(existing) if p not in used and not (nameless_only and p in named)]
+            score = {
+                (local, person): self._cosine(voices[local], self._people[person][0])
+                for local in locals_ for person in free
+            }
+            for (local, person), sim in sorted(score.items(), key=lambda kv: kv[1], reverse=True):
+                if sim < LINK_THRESHOLD:
+                    break
+                if local in out or person in used:
+                    continue
+                out[local] = person
+                used.add(person)
+                confident.add(local)
+            left = [local for local in locals_ if local not in out]
+            free = [p for p in free if p not in used]
+            room = max(0, self._limit - existing)
 
-        used: set[int] = set(out.values())
-        score = {
-            (local, person): self._cosine(vector, self._people[person][0])
-            for local, vector in voices.items() if local not in out
-            for person in range(existing) if person not in used and may(local, person)
-        }
-        confident: set[int] = set(pinned)
-        for (local, person), sim in sorted(score.items(), key=lambda kv: kv[1], reverse=True):
-            if sim < LINK_THRESHOLD:
-                break
-            if local in out or person in used:
-                continue
-            out[local] = person
-            used.add(person)
-            confident.add(local)
-        left = [local for local in voices if local not in out]
-        room = max(0, self._limit - existing)
-        free = [p for p in range(existing) if p not in used]
+            def best_free(local: int) -> float:
+                return max((score[(local, p)] for p in free), default=-1.0)
 
-        def out_local(person: int) -> int:
-            return next(l for l, p in out.items() if p == person)
+            def heard_as(person: int) -> Sequence[float]:
+                # A person made in this call has no stored voice yet.
+                if self._people[person][1]:
+                    return self._people[person][0]
+                return voices[next(l for l, p in out.items() if p == person)]
 
-        def best_free(local: int) -> float:
-            return max((score.get((local, p), -1.0) for p in free), default=-1.0)
+            # The least alike of the leftover voices become new people, up to the
+            # known number. The rest must share a place: closest free person
+            # first, then anyone this part hasn't used, or (more voices than
+            # people) the closest person at all.
+            left.sort(key=best_free, reverse=True)
+            n_new = min(room, len(left))
+            newcomers = left[len(left) - n_new:] if n_new else []
+            for local in newcomers:
+                self._people.append(([0.0] * len(voices[local]), 0))
+                out[local] = len(self._people) - 1
+                used.add(out[local])
+                confident.add(local)
+            for local in left[: len(left) - n_new]:
+                everyone = range(len(self._people))
+                pool = (
+                    [p for p in free if p not in used]
+                    or [p for p in everyone if p not in used]
+                    or list(everyone)
+                )
+                out[local] = max(pool, key=lambda p: self._cosine(voices[local], heard_as(p)))
+                used.add(out[local])
 
-        # The least alike of the leftover voices become new people, up to the
-        # known number. The rest must share a place: closest free person
-        # first, or (more voices than people) the closest person at all.
-        left.sort(key=best_free, reverse=True)
-        n_new = min(room, len(left))
-        newcomers = left[len(left) - n_new:] if n_new else []
-        forced = left[: len(left) - n_new]
-        for local in newcomers:
-            self._people.append(([0.0] * len(voices[local]), 0))
-            out[local] = len(self._people) - 1
-            used.add(out[local])
-            confident.add(local)
-        for local in forced:
-            pool = [p for p in free if p not in used and may(local, p)] or list(range(len(self._people)))
-            out[local] = max(pool, key=lambda p: self._cosine(
-                voices[local], self._people[p][0] if self._people[p][1] else voices[out_local(p)]
-            ))
-            used.add(out[local])
+        # Voices with a new name choose first, and only among people with no
+        # name: otherwise a voice without a name could take the last such place.
+        place([local for local in voices if local not in out and local in names], True)
+        place([local for local in voices if local not in out], False)
         for local, person in out.items():
             if local in confident:
                 self._heard(person, voices[local])
-        for local, name in names.items():
-            if name not in self._named and out[local] not in self._named.values():
-                self._named[name] = out[local]
+        shared = [p for p in out.values() if list(out.values()).count(p) > 1]
+        for sure in (True, False):
+            for local, name in names.items():
+                person = out[local]
+                if (local in confident) is sure and name not in self._named \
+                        and person not in self._named.values() and (sure or person not in shared):
+                    self._named[name] = person
         return out
 
 
